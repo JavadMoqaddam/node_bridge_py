@@ -327,6 +327,39 @@ class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
             server.close()
             await server.wait_closed()
 
+    async def test_reconnect_keeps_the_cap_on_the_new_connection(self):
+        """A dropped transport makes the channel dial again; the fresh h2 connection is capped too."""
+        server = Server([_SyncUsersReceiver()])
+        await server.start("127.0.0.1", 0)
+        port = server._server.sockets[0].getsockname()[1]
+
+        cap = bridge_grpclib.MIN_MAX_CLOSED_STREAMS
+        with patch.object(bridge_grpclib, "Proxy", _DirectProxy):
+            channel = ProxiedChannel(
+                "127.0.0.1", port, ssl=False, proxy_url="socks5://127.0.0.1:1", max_closed_streams=cap
+            )
+            try:
+                stub = service_grpc.NodeServiceStub(channel)
+                await stub.SyncUsers(service.Users())
+                first = channel._protocol.connection._connection
+                self.assertEqual(first._closed_streams._size_limit, cap)
+
+                channel._protocol.connection._transport.close()
+                for _ in range(50):
+                    if not channel._connected:
+                        break
+                    await asyncio.sleep(0.02)
+                self.assertFalse(channel._connected)
+
+                await stub.SyncUsers(service.Users())
+                second = channel._protocol.connection._connection
+                self.assertIsNot(second, first)
+                self.assertEqual(second._closed_streams._size_limit, cap)
+            finally:
+                channel.close()
+        server.close()
+        await server.wait_closed()
+
     async def test_floor_keeps_a_reset_stream_recognisable(self):
         """At the floor a late frame on a reset stream is a stream error, not a connection kill.
 
