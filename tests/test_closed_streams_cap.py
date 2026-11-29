@@ -89,9 +89,7 @@ def tls_server_context():
     cert_path, key_path = directory / "cert.pem", directory / "key.pem"
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-        )
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(cert_path, key_path)
@@ -161,7 +159,10 @@ class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
         node._close_chan()
         with patch.object(bridge_grpclib, "Proxy", _DirectProxy):
             node.channel = ProxiedChannel(
-                "127.0.0.1", port, ssl=False, proxy_url="socks5://127.0.0.1:1",
+                "127.0.0.1",
+                port,
+                ssl=False,
+                proxy_url="socks5://127.0.0.1:1",
                 max_closed_streams=cap,
             )
             node._client = service_grpc.NodeServiceStub(node.channel)
@@ -182,9 +183,7 @@ class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
         """Without the kwarg the cap is the bridge default (4096), not h2's 65536."""
         node = self.make_node(1)
         node._close_chan()
-        node.channel = ProxiedChannel(
-            "127.0.0.1", 1, ssl=False, proxy_url="socks5://127.0.0.1:1"
-        )
+        node.channel = ProxiedChannel("127.0.0.1", 1, ssl=False, proxy_url="socks5://127.0.0.1:1")
         self.assertEqual(node.channel._max_closed_streams, bridge_grpclib.DEFAULT_MAX_CLOSED_STREAMS)
         node._close_chan()
 
@@ -200,7 +199,10 @@ class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
         node._close_chan()
         with self.assertLogs("PasarGuardNodeBridge.grpclib", level="WARNING") as captured:
             node.channel = ProxiedChannel(
-                "127.0.0.1", 1, ssl=False, proxy_url="socks5://127.0.0.1:1",
+                "127.0.0.1",
+                1,
+                ssl=False,
+                proxy_url="socks5://127.0.0.1:1",
                 max_closed_streams=1,
             )
         self.assertEqual(node.channel._max_closed_streams, bridge_grpclib.MIN_MAX_CLOSED_STREAMS)
@@ -208,14 +210,20 @@ class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
         node._close_chan()
 
         node.channel = ProxiedChannel(
-            "127.0.0.1", 1, ssl=False, proxy_url="socks5://127.0.0.1:1",
+            "127.0.0.1",
+            1,
+            ssl=False,
+            proxy_url="socks5://127.0.0.1:1",
             max_closed_streams=None,
         )
         self.assertIsNone(node.channel._max_closed_streams)
         node._close_chan()
 
         node.channel = ProxiedChannel(
-            "127.0.0.1", 1, ssl=False, proxy_url="socks5://127.0.0.1:1",
+            "127.0.0.1",
+            1,
+            ssl=False,
+            proxy_url="socks5://127.0.0.1:1",
             max_closed_streams=bridge_grpclib.MIN_MAX_CLOSED_STREAMS,
         )
         self.assertEqual(node.channel._max_closed_streams, bridge_grpclib.MIN_MAX_CLOSED_STREAMS)

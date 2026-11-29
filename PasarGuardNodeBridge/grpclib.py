@@ -57,14 +57,22 @@ class _CappedH2Protocol(H2Protocol):
 
 
 class ProxiedChannel(Channel):
-    def __init__(self, *args: Any, proxy_url: str, proxy_rdns: bool | None = None, max_closed_streams: int | None = DEFAULT_MAX_CLOSED_STREAMS, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        proxy_url: str,
+        proxy_rdns: bool | None = None,
+        max_closed_streams: int | None = DEFAULT_MAX_CLOSED_STREAMS,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self._proxy_url = proxy_url
         self._proxy_rdns = proxy_rdns
         if max_closed_streams is not None and max_closed_streams < MIN_MAX_CLOSED_STREAMS:
             logger.warning(
                 "max_closed_streams=%d is below the safe floor; using %d instead",
-                max_closed_streams, MIN_MAX_CLOSED_STREAMS,
+                max_closed_streams,
+                MIN_MAX_CLOSED_STREAMS,
             )
             max_closed_streams = MIN_MAX_CLOSED_STREAMS
         self._max_closed_streams = max_closed_streams
@@ -99,14 +107,22 @@ class ProxiedChannel(Channel):
 
 
 class VerifiedChannel(Channel):
-    def __init__(self, *args: Any, tls_policy: TLSPolicy, tls_status: TLSStatus | None = None, max_closed_streams: int | None = DEFAULT_MAX_CLOSED_STREAMS, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        tls_policy: TLSPolicy,
+        tls_status: TLSStatus | None = None,
+        max_closed_streams: int | None = DEFAULT_MAX_CLOSED_STREAMS,
+        **kwargs: Any,
+    ) -> None:
         self._tls_policy = tls_policy
         self._tls_status = tls_status
         super().__init__(*args, **kwargs)
         if max_closed_streams is not None and max_closed_streams < MIN_MAX_CLOSED_STREAMS:
             logger.warning(
                 "max_closed_streams=%d is below the safe floor; using %d instead",
-                max_closed_streams, MIN_MAX_CLOSED_STREAMS,
+                max_closed_streams,
+                MIN_MAX_CLOSED_STREAMS,
             )
             max_closed_streams = MIN_MAX_CLOSED_STREAMS
         self._max_closed_streams = max_closed_streams
@@ -189,7 +205,8 @@ class Node(PasarGuardNode):
             if max_closed_streams is not None and max_closed_streams < MIN_MAX_CLOSED_STREAMS:
                 self.logger.warning(
                     "max_closed_streams=%d is below the safe floor; using %d instead",
-                    max_closed_streams, MIN_MAX_CLOSED_STREAMS,
+                    max_closed_streams,
+                    MIN_MAX_CLOSED_STREAMS,
                 )
                 max_closed_streams = MIN_MAX_CLOSED_STREAMS
             channel_class = VerifiedChannel if self._proxy is None else VerifiedProxiedChannel
