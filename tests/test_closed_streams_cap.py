@@ -11,6 +11,7 @@ The test drives a real local plaintext gRPC server through the bridge's own
 connection's `_closed_streams` stays at the configured cap.
 """
 
+import asyncio
 import logging
 import ssl
 import tempfile
@@ -26,12 +27,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from grpclib.const import Cardinality, Handler
 from grpclib.server import Server
-from h2.connection import H2Connection
+from h2.connection import ConnectionState, H2Connection
 from h2.exceptions import StreamIDTooLowError
 
 import PasarGuardNodeBridge.grpclib as bridge_grpclib
 from PasarGuardNodeBridge.common import service_grpc
 from PasarGuardNodeBridge.common import service_pb2 as service
+from PasarGuardNodeBridge.controller import NodeAPIError
 from PasarGuardNodeBridge.grpclib import Node as GrpcNode
 from PasarGuardNodeBridge.grpclib import ProxiedChannel, VerifiedProxiedChannel
 from PasarGuardNodeBridge.storage import InMemoryUserSyncStore
@@ -117,6 +119,16 @@ def late_frame(encoder, stream_id):
     """A HEADERS frame the client never asked for: the server answers after the client moved on."""
     block = encoder.encode([(":status", "200"), ("grpc-status", "0")])
     return len(block).to_bytes(3, "big") + b"\x01\x05" + stream_id.to_bytes(4, "big") + block
+
+
+def late_data_frame(stream_id, payload=b"late"):
+    """A DATA frame for a stream the peer already closed."""
+    return len(payload).to_bytes(3, "big") + b"\x00\x00" + stream_id.to_bytes(4, "big") + payload
+
+
+def peer_reset_frame(stream_id, error_code=8):
+    """A RST_STREAM the peer sends for a stream it no longer knows."""
+    return (4).to_bytes(3, "big") + b"\x03\x00" + stream_id.to_bytes(4, "big") + error_code.to_bytes(4, "big")
 
 
 class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
@@ -354,6 +366,100 @@ class ClosedStreamsCapTests(unittest.IsolatedAsyncioTestCase):
                 h2_conn.receive_data(late_frame(encoder, 3))
         finally:
             channel.close()
+
+    async def test_peer_reset_and_late_data_on_evicted_stream_keep_other_rpcs_alive(self):
+        """Frames for a stream the cap evicted must not cost the connection its other RPCs.
+
+        After the cap drops a stream from `_closed_streams`, h2 no longer knows it:
+        a peer RST_STREAM and a late DATA are ignored, a late HEADERS is the
+        connection-level StreamIDTooLowError documented above. Either way the same
+        connection keeps serving new RPCs.
+        """
+        server = Server([_SyncUsersReceiver()])
+        await server.start("127.0.0.1", 0)
+        port = server._server.sockets[0].getsockname()[1]
+
+        cap = bridge_grpclib.MIN_MAX_CLOSED_STREAMS
+        node = self.make_node(port, max_closed_streams=cap)
+        node._close_chan()
+        with patch.object(bridge_grpclib, "Proxy", _DirectProxy):
+            node.channel = ProxiedChannel(
+                "127.0.0.1", port, ssl=False, proxy_url="socks5://127.0.0.1:1", max_closed_streams=cap
+            )
+            node._client = service_grpc.NodeServiceStub(node.channel)
+            try:
+                for _ in range(cap * 4):
+                    await node._client.SyncUsers(service.Users(), metadata=node._metadata)
+
+                h2_conn = node.channel._protocol.connection._connection
+                self.assertEqual(h2_conn._closed_streams._size_limit, cap)
+                self.assertNotIn(1, h2_conn._closed_streams)
+
+                # The peer's frames for a stream the cap evicted are ignored, not fatal.
+                self.assertEqual(h2_conn.receive_data(peer_reset_frame(1)), [])
+                self.assertEqual(h2_conn.receive_data(late_data_frame(1)), [])
+                self.assertNotEqual(h2_conn.state_machine.state, ConnectionState.CLOSED)
+
+                await node._client.SyncUsers(service.Users(), metadata=node._metadata)
+                self.assertLessEqual(len(h2_conn._closed_streams), cap)
+            finally:
+                node._close_chan()
+        server.close()
+        await server.wait_closed()
+
+    async def test_timed_out_request_leaves_capped_history_and_channel_usable(self):
+        """A request timeout cancels its stream; the cap still bounds history and later RPCs work."""
+        release = asyncio.Event()
+
+        class Receiver(_SyncUsersReceiver):
+            async def get_base_info(self, stream):
+                await stream.recv_message()
+                await release.wait()
+                await stream.send_message(service.BaseInfoResponse())
+
+            def __mapping__(self):
+                return {
+                    "/service.NodeService/SyncUsers": Handler(
+                        self.sync_users, Cardinality.UNARY_UNARY, service.Users, service.Empty
+                    ),
+                    "/service.NodeService/GetBaseInfo": Handler(
+                        self.get_base_info, Cardinality.UNARY_UNARY, service.Empty, service.BaseInfoResponse
+                    ),
+                }
+
+        server = Server([Receiver()])
+        await server.start("127.0.0.1", 0)
+        port = server._server.sockets[0].getsockname()[1]
+
+        cap = bridge_grpclib.MIN_MAX_CLOSED_STREAMS
+        node = self.make_node(port, max_closed_streams=cap)
+        node._close_chan()
+        with patch.object(bridge_grpclib, "Proxy", _DirectProxy):
+            node.channel = ProxiedChannel(
+                "127.0.0.1", port, ssl=False, proxy_url="socks5://127.0.0.1:1", max_closed_streams=cap
+            )
+            node._client = service_grpc.NodeServiceStub(node.channel)
+            try:
+                with self.assertRaises(NodeAPIError) as raised:
+                    await node._handle_grpc_request(node._client.GetBaseInfo, service.Empty(), timeout=0.2)
+                self.assertEqual(raised.exception.detail, "Request timed out")
+
+                h2_conn = node.channel._protocol.connection._connection
+                self.assertEqual(h2_conn._closed_streams._size_limit, cap)
+                self.assertLessEqual(len(h2_conn._closed_streams), cap)
+
+                for _ in range(cap * 4):
+                    await node._client.SyncUsers(service.Users(), metadata=node._metadata)
+                self.assertLessEqual(len(h2_conn._closed_streams), cap)
+
+                release.set()
+                info = await node._handle_grpc_request(node._client.GetBaseInfo, service.Empty(), timeout=5)
+                self.assertIsInstance(info, service.BaseInfoResponse)
+            finally:
+                node._close_chan()
+                release.set()
+        server.close()
+        await server.wait_closed()
 
 
 if __name__ == "__main__":
