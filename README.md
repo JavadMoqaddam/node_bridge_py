@@ -613,17 +613,3 @@ async def main():
 
 asyncio.run(main())
 ```
-
-## Running The Tests
-
-CI runs the suite on Python 3.12 and 3.14, so run both versions locally before
-pushing:
-
-```bash
-make test_matrix   # 3.12 and 3.14, same flags as CI
-make test          # current interpreter only
-```
-
-The suite is `unittest` based and must pass with `-W error::ResourceWarning`,
-which is how CI invokes it. Override the versions with
-`make test_matrix PYTHON_VERSIONS="3.12 3.13 3.14"`.
